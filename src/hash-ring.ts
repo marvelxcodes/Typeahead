@@ -1,20 +1,20 @@
 /**
- * Consistent Hashing Ring (Phase 1, Step 1)
+ * Consistent hashing ring.
  *
  * A deterministic router that maps an arbitrary string (a search prefix or a
- * full query) onto one of a fixed set of shards. The SAME ring construction is
- * used by three independent processes:
+ * full query) onto one of a fixed set of shards. The same ring construction
+ * is used by three independent processes:
  *
- *   - `scripts/seed.ts` : decides which Redis shard a prefix is bulk-loaded into.
- *   - `src/lb.ts`       : decides which App Node a request is proxied to.
- *   - `src/server.ts`   : decides which shard owns a prefix during batch writes.
+ *   - `scripts/seed.ts` decides which Redis shard a prefix is bulk-loaded into.
+ *   - `src/lb.ts`       decides which app node a request is proxied to.
+ *   - `src/server.ts`   decides which shard owns a prefix during batch writes.
  *
- * Because every process imports this module and builds the ring from the same
- * `SHARDS` list + `VIRTUAL_NODES` count, `route(key)` is globally consistent:
- * a given prefix always resolves to the same shard everywhere.
+ * Because every process imports this module and builds the ring from the
+ * same `SHARDS` list and `VIRTUAL_NODES` count, `route(key)` is globally
+ * consistent: a given prefix always resolves to the same shard everywhere.
  *
- * Virtual nodes (a.k.a. replicas) are used so the keyspace is spread evenly
- * across the physical shards instead of clumping — see `VIRTUAL_NODES`.
+ * Virtual nodes (replicas) spread the keyspace evenly across the physical
+ * shards instead of clumping. See `VIRTUAL_NODES`.
  */
 
 /** The logical shard ids. App node `i` is paired 1:1 with `redis<i>`. */
@@ -22,16 +22,16 @@ export const SHARDS = ["1", "2", "3"] as const;
 export type ShardId = (typeof SHARDS)[number];
 
 /**
- * Replicas per physical shard placed around the ring. Higher = smoother
+ * Replicas per physical shard placed around the ring. Higher means smoother
  * distribution at the cost of a larger ring. 150 is a common production value.
  */
 export const VIRTUAL_NODES = 150;
 
 /**
- * FNV-1a (32-bit) — a fast, well-distributed, dependency-free string hash.
+ * FNV-1a (32-bit): a fast, well-distributed, dependency-free string hash.
  * Returns an unsigned 32-bit integer so ring positions are stable and
- * comparable across processes/runtimes.
- * Computes over UTF-8 bytes to be fully standard and aligned with external tools.
+ * comparable across processes and runtimes. Computes over UTF-8 bytes to
+ * stay aligned with external tools.
  */
 export function fnv1a32(str: string): number {
   const encoder = new TextEncoder();
@@ -68,9 +68,10 @@ export class HashRing {
   }
 
   /**
-   * Map a key to the shard that owns it: hash the key, then walk clockwise to
-   * the first ring entry whose position is >= the key's hash (wrapping around
-   * to the start of the ring). Implemented as a binary search → O(log n).
+   * Map a key to the shard that owns it: hash the key, then walk clockwise
+   * to the first ring entry whose position is >= the key's hash (wrapping
+   * around to the start of the ring). Implemented as a binary search,
+   * O(log n).
    */
   route(key: string): ShardId {
     if (this.ring.length === 0) {

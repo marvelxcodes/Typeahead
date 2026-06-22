@@ -1,6 +1,6 @@
-// Frontend (Phase 4, Step 9)
-// Vanilla JS typeahead: 150ms debounced /suggest calls + a /trending section.
-// All requests go to the Load Balancer (same origin), which routes by hash.
+// Frontend.
+// Vanilla JS typeahead: 150ms debounced /suggest calls plus a /trending list.
+// All requests go to the load balancer (same origin), which routes by hash.
 
 const input = document.getElementById("q");
 const suggestionsEl = document.getElementById("suggestions");

@@ -1,15 +1,15 @@
 /**
- * Benchmark harness (Assignment §10 Non-Functional + §8 batch-write evidence).
+ * Benchmark harness.
  *
- * Drives a RUNNING cluster through the Load Balancer and reports:
- *   • /suggest latency      — p50 / p90 / p95 / p99 / max over many requests
- *   • cache hit rate        — hits vs Postgres fallbacks (from /metrics)
- *   • write reduction       — searches accepted per Postgres batch (from /metrics)
+ * Drives a running cluster through the load balancer and reports:
+ *   - /suggest latency: p50 / p90 / p95 / p99 / max over many requests
+ *   - cache hit rate:   hits vs Postgres fallbacks (from /metrics)
+ *   - write reduction:  searches accepted per Postgres batch (from /metrics)
  *
- * It only uses the public HTTP API, so the numbers reflect the real proxy +
- * shard + Redis path. Pure measurement — no internal hooks.
+ * Uses only the public HTTP API, so the numbers reflect the real proxy +
+ * shard + Redis path. Pure measurement, no internal hooks.
  *
- * Run (cluster must be up, e.g. `docker compose up`):
+ * Run (the cluster must be up, e.g. `docker compose up`):
  *   bun run scripts/bench.ts
  *   BASE_URL=http://localhost:8080 BENCH_SUGGEST=5000 BENCH_RANK=recency bun run scripts/bench.ts
  */
@@ -28,7 +28,7 @@ interface Entry {
   count: number;
 }
 
-/** Build a pool of realistic 2–4 char prefixes from the most popular queries. */
+/** Build a pool of realistic 2-4 char prefixes from the most popular queries. */
 async function buildPrefixPool(): Promise<string[]> {
   const entries: Entry[] = JSON.parse(await Bun.file(DATA_PATH).text());
   const usable = entries
@@ -70,9 +70,9 @@ async function getMetrics(): Promise<any> {
 }
 
 async function benchSuggest(pool: string[]) {
-  console.log(`\n▶ /suggest latency  (rank=${RANK}, n=${N_SUGGEST}, concurrency=${CONCURRENCY})`);
+  console.log(`\n> /suggest latency  (rank=${RANK}, n=${N_SUGGEST}, concurrency=${CONCURRENCY})`);
 
-  // Warm-up so JIT + connections are hot and we measure steady state.
+  // Warm-up so JIT and connections are hot, and we measure steady state.
   await pooled(Math.min(200, N_SUGGEST), CONCURRENCY, async (i) => {
     await fetch(`${BASE}/suggest?q=${encodeURIComponent(pool[i % pool.length]!)}&rank=${RANK}`);
   });
@@ -112,10 +112,10 @@ async function benchSuggest(pool: string[]) {
 }
 
 async function benchWriteReduction(pool: string[]) {
-  console.log(`\n▶ write reduction  (n=${N_SEARCH} searches)`);
+  console.log(`\n> write reduction  (n=${N_SEARCH} searches)`);
   const before = await getMetrics();
 
-  // Submit N searches; reuse a small set of queries so dedup also shows in logs.
+  // Submit N searches; reuse a small set of queries so dedup shows in logs too.
   const queries = pool.slice(0, 50).map((p) => `${p} demo`);
   await pooled(N_SEARCH, CONCURRENCY, async (i) => {
     const q = queries[i % queries.length]!;
@@ -141,7 +141,7 @@ async function benchWriteReduction(pool: string[]) {
   console.log(`  Postgres batch txns    : ${dBatches}`);
   console.log(`  unique rows upserted   : ${dRows}`);
   console.log(
-    `  write reduction        : ${dBatches > 0 ? (dSearches / dBatches).toFixed(1) : "n/a"}× ` +
+    `  write reduction        : ${dBatches > 0 ? (dSearches / dBatches).toFixed(1) : "n/a"}x ` +
       `(searches per DB transaction)`,
   );
 }
@@ -162,9 +162,9 @@ async function main() {
   await benchWriteReduction(pool);
 
   const m = await getMetrics();
-  console.log(`\n▶ cluster /metrics (cumulative)`);
+  console.log(`\n> cluster /metrics (cumulative)`);
   console.log(`  cache hit rate  : ${m.total.cacheHitRate != null ? (m.total.cacheHitRate * 100).toFixed(1) + "%" : "n/a"}`);
-  console.log(`  write reduction : ${m.total.writeReduction != null ? m.total.writeReduction.toFixed(1) + "×" : "n/a"}`);
+  console.log(`  write reduction : ${m.total.writeReduction != null ? m.total.writeReduction.toFixed(1) + "x" : "n/a"}`);
   console.log(`  searches=${m.total.searchesReceived} batches=${m.total.batchesFlushed} rows=${m.total.rowsUpserted}`);
   console.log(`  hits=${m.total.cacheHits} misses=${m.total.cacheMisses}`);
 }

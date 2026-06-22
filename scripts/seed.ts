@@ -1,15 +1,17 @@
 /**
- * Data Loader / Seeder — two phase.
+ * Data loader / seeder. Two-phase.
  *
- * Phase 1: load the dataset into central Postgres `query_counts` (the source of
- *          truth). The seeder is also the single DDL writer (bootstrapSchema).
- * Phase 2: DERIVE the per-prefix top-K suggestion caches from Postgres and bulk
- *          load them into the Redis shards (each prefix -> route(prefix)'s shard,
- *          capped at CACHE_K — the exact policy the cache-updater uses live, so
- *          the cold cache and the live cache are identical in shape).
+ * Phase 1: load the dataset into central Postgres `query_counts` (the source
+ *          of truth). The seeder is also the single DDL writer (calls
+ *          bootstrapSchema).
+ * Phase 2: derive the per-prefix top-K suggestion caches from Postgres and
+ *          bulk-load them into the Redis shards. Each prefix goes to
+ *          `route(prefix)`'s shard, capped at CACHE_K. That's the same
+ *          policy the cache-updater uses live, so the cold cache and the
+ *          live cache are identical in shape.
  *
  * Run:  bun run scripts/seed.ts
- * Env:  DATABASE_URL, REDIS_URL_1/2/3, SEED_FLUSH=0 to skip wiping first.
+ * Env:  DATABASE_URL, REDIS_URL_1/2/3, SEED_FLUSH=0 to skip the wipe first.
  */
 
 import { RedisClient } from "bun";
@@ -18,10 +20,11 @@ import { normalize, redisUrlFor, suggestKey, recencyKey, CACHE_K } from "../src/
 import { db, bootstrapSchema, bulkLoadCounts, deriveAllTopK } from "../src/db";
 
 /**
- * Keep a row only if its normalised query contains at least one alphanumeric
- * character. The raw dataset's top entry is `"-"` (blank AOL searches, ~98k
- * hits) plus other pure-punctuation noise that would otherwise dominate the
- * `q:` / `q:-` caches with junk. Real single-letter queries ("g", "m") survive.
+ * Keep a row only if its normalised query has at least one alphanumeric
+ * character. The raw dataset's top entry is `"-"` (blank AOL searches,
+ * ~98k hits) plus other pure-punctuation noise that would otherwise dominate
+ * the `q:` / `q:-` caches with junk. Real single-letter queries ("g", "m")
+ * survive.
  */
 function isUsableQuery(q: string): boolean {
   return /[a-z0-9]/i.test(q);
@@ -40,7 +43,7 @@ async function main() {
   await bootstrapSchema();
   console.log("[seed] schema ready");
 
-  // Redis shard clients (seeder is infra: it may touch all shards).
+  // Redis shard clients (the seeder is infra: it may touch all shards).
   const clients: Record<ShardId, RedisClient> = {} as Record<ShardId, RedisClient>;
   for (const shard of SHARDS) {
     clients[shard] = new RedisClient(redisUrlFor(shard));
@@ -53,13 +56,13 @@ async function main() {
     await Promise.all(SHARDS.map((s) => clients[s].send("FLUSHDB", [])));
   }
 
-  // --- Phase 1: load counts into Postgres (source of truth) ----------------
+  // --- Phase 1: load counts into Postgres ---------------------------------
   console.log(`[seed] reading ${DATA_PATH} ...`);
   const entries: Entry[] = JSON.parse(await Bun.file(DATA_PATH).text());
 
-  // Aggregate by normalized query so duplicates (e.g. "Google"/"google") merge —
-  // and so no single bulk-insert chunk touches the same row twice (which would
-  // abort the ON CONFLICT statement).
+  // Aggregate by normalised query so duplicates (e.g. "Google" vs "google")
+  // merge, and so no single bulk-insert chunk touches the same row twice
+  // (which would abort the ON CONFLICT statement).
   const totals = new Map<string, number>();
   let dropped = 0;
   for (const { query, count } of entries) {
@@ -92,7 +95,7 @@ async function main() {
   }
   console.log(`[seed] Postgres load done: ${loaded.toLocaleString()} queries`);
 
-  // --- Phase 2: derive per-prefix top-K caches into the shards -------------
+  // --- Phase 2: derive per-prefix top-K caches into the shards ------------
   console.log(`[seed] deriving top-${CACHE_K} caches into shards ...`);
   const perShard: Record<ShardId, number> = { "1": 0, "2": 0, "3": 0 };
   let pending: Promise<unknown>[] = [];
@@ -105,10 +108,11 @@ async function main() {
     await Promise.all(batch);
   };
 
-  // Seed BOTH caches: the all-time `q:<prefix>` (score = count) and the recency
-  // `qr:<prefix>` (score = blended recency_score). At cold start recent_count=0,
-  // so the recency order equals the count order — one derivation pass feeds both
-  // (the cache-updater diverges them once live searches bump recent_count).
+  // Seed both caches: `q:<prefix>` (score = count) and `qr:<prefix>`
+  // (score = blended recency_score). At cold start recent_count = 0, so the
+  // recency order equals the count order; one derivation pass feeds both.
+  // The cache-updater diverges them later once live searches bump
+  // recent_count.
   for await (const batch of deriveAllTopK(CACHE_K)) {
     for (const { prefix, query, count, recency_score } of batch) {
       const shard = route(prefix);

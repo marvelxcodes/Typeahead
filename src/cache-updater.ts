@@ -1,17 +1,18 @@
 /**
- * Cache Updater — central derived-cache builder.
+ * Cache updater: the central derived-cache builder.
  *
- * It owns the *decision* of what each per-prefix top-K cache should contain
- * (computed from Postgres, the source of truth), but it does NOT write Redis
- * itself. Instead it POSTs each refreshed cache to the App Node that owns the
- * prefix's shard (`POST /internal/cache`), and that node writes its OWN Redis.
- * So every Redis shard has exactly one writer — its app node (textbook Step 8) —
- * and the updater never needs shard network/Redis access, only Postgres + the
+ * It decides what each per-prefix top-K cache should contain (computed from
+ * Postgres, the source of truth), but it does not write Redis itself.
+ * Instead it POSTs each refreshed cache to the app node that owns the
+ * prefix's shard (`POST /internal/cache`), and that node writes its own
+ * Redis. So every Redis shard has exactly one writer (its app node), and the
+ * updater never needs shard network or Redis access, only Postgres and the
  * app-node mesh.
  *
- * Loop: poll `dirty_prefixes` → claim a batch (DELETE...RETURNING) → recompute
- * each prefix's top-K from Postgres → group by owning shard → POST each group to
- * that shard's app node. A group whose POST fails is re-marked dirty to retry.
+ * Loop: poll `dirty_prefixes`, claim a batch (DELETE ... RETURNING),
+ * recompute each prefix's top-K from Postgres, group by owning shard, then
+ * POST each group to that shard's app node. A group whose POST fails is
+ * re-marked dirty to retry.
  */
 
 import { route } from "./hash-ring";
@@ -56,12 +57,13 @@ async function pushToShard(shard: ShardId, updates: PrefixUpdate[]): Promise<voi
  * Process up to DIRTY_BATCH dirty prefixes. Returns how many were claimed so
  * the caller can keep draining while a full batch comes back (backlog).
  *
- * Claiming = atomically DELETE...RETURNING the oldest marks. This dodges the
- * SELECT-then-DELETE race without timestamp precision games: any `/search` that
- * bumps a prefix AFTER we claim it re-INSERTs a fresh dirty row (the old one is
- * already gone), so it is reprocessed next cycle. Rebuilds read the source of
- * truth, so a redundant rebuild is harmless (idempotent). If an app node POST
- * fails, that shard's prefixes are re-marked dirty so they retry later.
+ * Claiming is an atomic `DELETE ... RETURNING` of the oldest marks. This
+ * sidesteps the SELECT-then-DELETE race without timestamp games: any
+ * `/search` that bumps a prefix after we claim it re-INSERTs a fresh dirty
+ * row (the old one is already gone), so it's reprocessed next cycle.
+ * Rebuilds read the source of truth, so a redundant rebuild is harmless
+ * (idempotent). If an app-node POST fails, that shard's prefixes are
+ * re-marked dirty so they retry later.
  */
 async function runCycle(): Promise<number> {
   const claimed = (await db`
@@ -75,9 +77,9 @@ async function runCycle(): Promise<number> {
   if (claimed.length === 0) return 0;
   const prefixes = claimed.map((c) => c.prefix);
 
-  // Recompute BOTH rankings for each prefix (bounded by the PG pool size): the
-  // all-time top-K and the blended recency top-K. Both are pushed so /suggest
-  // can serve either ordering from a local ZREVRANGE.
+  // Recompute both rankings for each prefix (bounded by the PG pool size):
+  // the all-time top-K and the blended recency top-K. Both are pushed so
+  // /suggest can serve either ordering from a local ZREVRANGE.
   const updates = await Promise.all(
     prefixes.map(async (prefix) => ({
       prefix,
@@ -133,12 +135,12 @@ async function tick(): Promise<void> {
 const timer = setInterval(() => void tick(), POLL_INTERVAL_MS);
 
 // ---------------------------------------------------------------------------
-// Recency decay (Assignment §7) — runs here (single instance) because it
-// mutates Postgres `recent_count`, the source of truth, rather than per-shard
-// Redis (that is the app nodes' trending ZSET decay). Decaying then re-marking
-// the affected queries' prefixes dirty is what actually lets a faded spike fall
-// in the served recency cache — without it, a query that spiked then went quiet
-// would keep its inflated rank forever.
+// Recency decay: lives here (a single instance) because it mutates Postgres
+// `recent_count`, the source of truth, rather than per-shard Redis (that's
+// the app nodes' trending ZSET decay). Decaying and then re-marking the
+// affected queries' prefixes dirty is what actually lets a faded spike fall
+// in the served recency cache. Without it, a query that spiked and went
+// quiet would keep its inflated rank forever.
 // ---------------------------------------------------------------------------
 async function runRecencyDecay(): Promise<void> {
   try {
@@ -170,6 +172,6 @@ process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);
 
 console.log(
-  `🛠️  Cache updater: poll=${POLL_INTERVAL_MS}ms batch=${DIRTY_BATCH} K=${CACHE_K} ` +
+  `cache updater: poll=${POLL_INTERVAL_MS}ms batch=${DIRTY_BATCH} K=${CACHE_K} ` +
     `-> app nodes [${SHARDS.map((s) => appUrlFor(s)).join(", ")}]`,
 );
